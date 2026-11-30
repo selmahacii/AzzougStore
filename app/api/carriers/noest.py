@@ -4,6 +4,7 @@ Fetches store API credentials from DB, proxies requests to Noest REST API.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -28,13 +29,14 @@ TIMEOUT   = 15.0
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
 
-def _get_partner(db: Session, store_id: Optional[str] = None) -> DeliveryPartner:
+def _get_partner(db: Session, store_id: Optional[str] = None, allow_any_store: bool = False) -> DeliveryPartner:
     from app.core.tenant import tenant_store_id
     tenant_store_id.set("SUPER_ADMIN_MODE")
     db.info["skip_tenant_isolation"] = True
 
+    has_specific_store = bool(store_id and store_id not in ("ALL", "undefined", "null"))
     partner = None
-    if store_id and store_id not in ("ALL", "undefined", "null"):
+    if has_specific_store:
         partner = (
             db.query(DeliveryPartner)
             .filter(
@@ -44,7 +46,7 @@ def _get_partner(db: Session, store_id: Optional[str] = None) -> DeliveryPartner
             )
             .first()
         )
-    if not partner:
+    elif allow_any_store:
         partner = (
             db.query(DeliveryPartner)
             .filter(
@@ -56,6 +58,156 @@ def _get_partner(db: Session, store_id: Optional[str] = None) -> DeliveryPartner
     if not partner:
         raise HTTPException(404, "Noest non configuré pour cette boutique")
     return partner
+
+
+def format_noest_error_detail(r: httpx.Response) -> tuple[int, str]:
+    """Map Noest HTTP/WAF HTML responses to actionable French error messages."""
+    body_txt = r.text or ""
+    is_html = "<html" in body_txt.lower()
+    if r.status_code == 403:
+        return 403, (
+            "Noest a refusé la requête (403 Forbidden) — c'est un blocage côté Noest "
+            "(pare-feu ou token API invalide/expiré), pas un problème de la commande. "
+            "Réessayez dans quelques minutes ; si ça persiste, vérifiez le token Noest "
+            "dans Transporteurs ou contactez le support Noest."
+        )
+    if r.status_code in (500, 502, 503, 504):
+        return r.status_code, (
+            f"Le serveur Noest est momentanément indisponible ({r.status_code}). "
+            "Réessayez dans quelques minutes."
+        )
+    if is_html:
+        return r.status_code, f"Noest a renvoyé une page d'erreur ({r.status_code}). Réessayez plus tard."
+    try:
+        j = r.json()
+        if isinstance(j, dict):
+            msg = j.get("message") or j.get("errors")
+            if msg:
+                return r.status_code, f"Erreur Noest: {msg}"
+    except Exception:
+        pass
+    return r.status_code, f"Erreur Noest: {body_txt[:300]}"
+
+
+async def _fetch_live_noest_stage(
+    client: httpx.AsyncClient,
+    base: str,
+    token: str,
+    tracking: str,
+) -> tuple[Optional[str], Optional[str]]:
+    """Query Noest live tracking API for a single tracking number's latest stage."""
+    try:
+        r = await client.post(
+            f"{base}/api/public/get/trackings/info",
+            headers=_headers(token),
+            json={"trackings": [tracking]},
+        )
+        if r.status_code != 200:
+            return None, None
+        data = r.json()
+        parcel = data.get(tracking) if isinstance(data, dict) else None
+        if not isinstance(parcel, dict):
+            return None, None
+        activity = parcel.get("activity") or []
+        if not activity:
+            return None, None
+        last_ev = activity[-1] or {}
+        key = (last_ev.get("event_key") or "").strip().lower() or None
+        label = (last_ev.get("event") or "").strip() or None
+        return key, label
+    except Exception as exc:
+        logger.debug("Live stage lookup failed for %s: %s", tracking, exc)
+        return None, None
+
+
+async def validate_noest_parcel(
+    client: httpx.AsyncClient,
+    base: str,
+    token: str,
+    guid: str,
+    tracking: str,
+) -> tuple[bool, str, str, int, str]:
+    """
+    Validate a newly created or upload-staged Noest parcel via /api/public/valid/order.
+    Noest leaves /create/order parcels in unvalidated 'upload' draft state until validated.
+    Returns (validated, stage_key, stage_label, err_status, err_message).
+    """
+    payload = {"user_guid": guid, "tracking": tracking}
+    last_status = 502
+    last_msg = "Erreur de validation Noest"
+
+    for attempt in range(2):
+        try:
+            r = await client.post(
+                f"{base}/api/public/valid/order",
+                headers=_headers(token),
+                json=payload,
+            )
+        except httpx.TimeoutException:
+            last_status, last_msg = 504, "Noest API timeout lors de la validation du colis"
+            if attempt == 0:
+                await asyncio.sleep(0.35)
+                continue
+            break
+        except httpx.RequestError as exc:
+            last_status, last_msg = 502, f"Erreur réseau Noest lors de la validation : {exc}"
+            if attempt == 0:
+                await asyncio.sleep(0.35)
+                continue
+            break
+
+        if r.status_code in (500, 502, 503, 504) and attempt == 0:
+            last_status, last_msg = format_noest_error_detail(r)
+            await asyncio.sleep(0.35)
+            continue
+
+        if r.status_code not in (200, 201):
+            last_status, last_msg = format_noest_error_detail(r)
+            break
+
+        try:
+            res_v = r.json() if r.content else {}
+        except Exception:
+            res_v = {}
+
+        if isinstance(res_v, dict) and res_v.get("success") is not False:
+            return True, "customer_validation", "Validé", 200, ""
+
+        last_status = 400
+        err_val = (res_v.get("message") or res_v.get("errors") or "Validation refusée par Noest") if isinstance(res_v, dict) else "Validation refusée par Noest"
+        last_msg = f"Erreur Noest: {err_val}"
+        break
+
+    # Before declaring failure, check live tracking stage once: if Noest already
+    # moved it past 'upload' (e.g. concurrent manual or earlier validation), succeed cleanly.
+    live_key, live_label = await _fetch_live_noest_stage(client, base, token, tracking)
+    if live_key and live_key != "upload":
+        return True, live_key, (live_label or "Validé"), 200, ""
+
+    return False, "upload", "Uploadé sur le système", last_status, last_msg
+
+
+async def cancel_noest_draft(
+    client: httpx.AsyncClient,
+    base: str,
+    token: str,
+    guid: str,
+    tracking: str,
+) -> bool:
+    """Best-effort deletion of an unvalidated draft parcel when valid/order fails."""
+    try:
+        r = await client.post(
+            f"{base}/api/public/delete/order",
+            headers=_headers(token),
+            json={"user_guid": guid, "tracking": tracking},
+        )
+        if r.status_code not in (200, 201):
+            return False
+        data = r.json() if r.content else {}
+        return not (isinstance(data, dict) and data.get("success") is False)
+    except Exception as exc:
+        logger.warning("Failed to cancel unvalidated Noest draft %s: %s", tracking, exc)
+        return False
 
 
 def _creds(partner: DeliveryPartner) -> tuple[str, str, str]:
@@ -205,10 +357,7 @@ async def track_parcel(
         partner = db.query(DeliveryPartner).filter(DeliveryPartner.carrier_id == "noest", DeliveryPartner.is_active == True).first()
         if partner:
             store_id = str(partner.store_id)
-    if not store_id:
-        raise HTTPException(400, "store_id est requis")
-
-    partner = _get_partner(db, store_id)
+    partner = _get_partner(db, store_id, allow_any_store=(not store_id or store_id in ("ALL", "undefined", "null")))
     token, _guid, base = _creds(partner)
 
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
@@ -290,7 +439,7 @@ async def get_stations(
     current_user: Any = Depends(deps.get_current_active_user),
 ) -> Any:
     """Fetch the list of Noest relay stations directly from their API."""
-    partner = _get_partner(db, store_id)
+    partner = _get_partner(db, store_id, allow_any_store=True)
     token, guid, base = _creds(partner)
     
     url = f"{base}/api/public/get/stations"
@@ -313,13 +462,23 @@ async def create_parcel(
     db: Session = Depends(get_db),
     current_user: Any = Depends(deps.get_current_active_user),
 ) -> Any:
-    partner = _get_partner(db, store_id)
+    partner = _get_partner(db, store_id, allow_any_store=False)
     token, guid, base = _creds(partner)
 
     order_id = payload.get("order_id")
     order: Optional[Order] = None
     if order_id:
-        order = db.query(Order).filter(Order.id == order_id).first()
+        order = (
+            db.query(Order)
+            .filter(
+                Order.id == order_id,
+                Order.store_id == partner.store_id,
+                Order.is_deleted == False,
+            )
+            .first()
+        )
+        if not order:
+            raise HTTPException(404, "Commande introuvable pour cette boutique")
 
     ref = payload.get("reference") or (order.order_number if order else str(uuid.uuid4())[:8])
 
@@ -442,18 +601,51 @@ async def create_parcel(
         except httpx.RequestError as e:
             raise HTTPException(502, f"Erreur réseau Noest: {e}")
 
-    if r.status_code not in (200, 201):
-        raise HTTPException(r.status_code, f"Noest: {r.text[:300]}")
+        if r.status_code not in (200, 201):
+            err_status, err_msg = format_noest_error_detail(r)
+            raise HTTPException(err_status, err_msg)
 
-    result = r.json()
-    if not result.get("success"):
-        err_msg = result.get("message") or str(result.get("errors") or "Erreur de validation Noest")
-        # Ensure station errors are correctly mapped
-        if "station" in err_msg.lower():
-            err_msg = "Le code de bureau relais (Stop Desk) est invalide chez Noest. Veuillez modifier l'adresse."
-        raise HTTPException(400, f"Erreur Noest: {err_msg}")
+        result = r.json()
+        if not result.get("success"):
+            err_msg = result.get("message") or str(result.get("errors") or "Erreur de validation Noest")
+            # Ensure station errors are correctly mapped
+            if "station" in err_msg.lower():
+                err_msg = "Le code de bureau relais (Stop Desk) est invalide chez Noest. Veuillez modifier l'adresse."
+            raise HTTPException(400, f"Erreur Noest: {err_msg}")
 
-    tracking_number = result.get("tracking") or ""
+        tracking_number = result.get("tracking") or ""
+        if not tracking_number:
+            raise HTTPException(502, "Noest n'a retourné aucun numéro de suivi.")
+
+        validated, stage_key, stage_label, val_status, val_msg = await validate_noest_parcel(
+            client, base, token, guid, tracking_number
+        )
+        if not validated:
+            cancelled = await cancel_noest_draft(client, base, token, guid, tracking_number)
+            if cancelled:
+                raise HTTPException(
+                    val_status,
+                    f"Noest a créé le brouillon mais refusé la validation (brouillon annulé) : {val_msg}",
+                )
+            if order:
+                from app.services.order_service import _log_event
+                order.tracking_number = tracking_number
+                order.carrier_stage = "upload"
+                order.carrier_stage_label = "Uploadé sur le système (non validé)"
+                _log_event(
+                    db,
+                    order_id=order.id,
+                    actor_id=current_user.id,
+                    actor_role=getattr(current_user, "role", None),
+                    from_status=order.status,
+                    to_status=order.status,
+                    note=f"Brouillon Noest {tracking_number} créé mais validation échouée ({val_msg}).",
+                )
+                db.commit()
+            raise HTTPException(
+                val_status,
+                f"Colis {tracking_number} uploadé chez Noest mais NON validé : {val_msg}.",
+            )
 
     if order and tracking_number:
         # Same invariant as the main dispatch endpoint: a carrier parcel and
@@ -466,6 +658,8 @@ async def create_parcel(
                        note=f"Switch livreur interne -> transporteur (Noest) : nouveau tracking {tracking_number}."))
             order.livreur_id = None
         order.tracking_number = tracking_number
+        order.carrier_stage = stage_key
+        order.carrier_stage_label = stage_label
         if order.status not in ("SHIPPED", "DELIVERED"):
             # Direct status write (this endpoint bypasses order_service's
             # state machine on purpose — carrier dispatch isn't a normal
@@ -483,12 +677,18 @@ async def create_parcel(
                 actor_role=getattr(current_user, "role", None),
                 from_status=order.status,
                 to_status="SHIPPED",
-                note=f"Colis Noest créé — suivi {tracking_number}.",
+                note=f"Colis Noest créé et validé — suivi {tracking_number}.",
             )
             order.status = "SHIPPED"
         db.commit()
 
-    return {"success": True, "tracking_number": tracking_number, "data": result}
+    return {
+        "success": True,
+        "tracking_number": tracking_number,
+        "carrier_stage": stage_key,
+        "carrier_stage_label": stage_label,
+        "data": result,
+    }
 
 
 def push_remarque_update(db: Session, order: Order) -> bool:
@@ -668,10 +868,7 @@ async def trigger_noest_sync(
         partner = db.query(DeliveryPartner).filter(DeliveryPartner.carrier_id == "noest", DeliveryPartner.is_active == True).first()
         if partner:
             store_id = str(partner.store_id)
-    if not store_id:
-        raise HTTPException(400, "store_id est requis")
-
-    partner = _get_partner(db, store_id)
+    partner = _get_partner(db, store_id, allow_any_store=(not store_id or store_id in ("ALL", "undefined", "null")))
     synced_count = await _sync_partner(db, partner)
     return {
         "success": True,

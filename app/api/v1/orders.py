@@ -4258,23 +4258,28 @@ async def dispatch_order(
         else:
             raise HTTPException(400, "La commande doit être Confirmée avant de créer le colis chez le transporteur.")
 
-    if not order.carrier_id:
+    # Ensure partner belongs strictly to the order's store to prevent cross-tenant token leaks
+    partner = None
+    if order.carrier_id:
+        partner = db.query(DeliveryPartner).filter(
+            DeliveryPartner.id == order.carrier_id,
+            DeliveryPartner.store_id == order.store_id,
+            DeliveryPartner.is_active == True,
+        ).first()
+
+    if not partner:
         active_partner = db.query(DeliveryPartner).filter(
             DeliveryPartner.store_id == order.store_id,
-            DeliveryPartner.is_active == True
+            DeliveryPartner.is_active == True,
         ).first()
         if active_partner:
             order.carrier_id = active_partner.id
+            partner = active_partner
         else:
-            raise HTTPException(400, "Aucun transporteur n'est assigné à cette commande.")
-
-    partner = db.query(DeliveryPartner).filter(
-        DeliveryPartner.id == order.carrier_id,
-        DeliveryPartner.is_active == True
-    ).first()
+            raise HTTPException(400, "Aucun transporteur actif configuré pour cette boutique.")
 
     if not partner:
-        raise HTTPException(400, "Le transporteur assigné est introuvable ou inactif.")
+        raise HTTPException(400, "Le transporteur assigné est introuvable ou inactif pour cette boutique.")
 
     computed_subtotal = sum(int(i.quantity or 0) * float(i.unit_price or 0) for i in (order.items or []))
     if computed_subtotal and abs(computed_subtotal - float(order.subtotal or 0)) > 0.01:
@@ -4514,6 +4519,41 @@ async def dispatch_order(
                 
             tracking = res.get("tracking") or ""
             
+            if not tracking:
+                raise HTTPException(502, "Noest n'a retourné aucun numéro de suivi.")
+
+            # Validate the parcel via Noest's mandatory valid/order endpoint
+            from app.api.carriers.noest import validate_noest_parcel, cancel_noest_draft
+            validated, stage_key, stage_label, val_status, val_msg = await validate_noest_parcel(
+                client, base, token, guid, tracking
+            )
+            if not validated:
+                cancelled = await cancel_noest_draft(client, base, token, guid, tracking)
+                if cancelled:
+                    raise HTTPException(
+                        val_status,
+                        f"Noest a créé le brouillon mais refusé la validation (brouillon annulé) : {val_msg}",
+                    )
+                # Keep tracking and stage as draft warning so it's not silently lost if not cancelled
+                from app.models.events import OrderEvent as _OE
+                import uuid as _uuid_val_fail
+                order.tracking_number = tracking
+                order.carrier_stage = "upload"
+                order.carrier_stage_label = "Uploadé sur le système (non validé)"
+                db.add(_OE(
+                    id=str(_uuid_val_fail.uuid4()),
+                    order_id=order.id,
+                    actor_id=current_user.id,
+                    from_status=order.status,
+                    to_status=order.status,
+                    note=f"Brouillon Noest {tracking} créé mais validation refusée ({val_msg}).",
+                ))
+                db.commit()
+                raise HTTPException(
+                    val_status,
+                    f"Colis {tracking} uploadé chez Noest mais NON validé : {val_msg}.",
+                )
+
             if tracking:
                 if order.livreur_id:
                     from app.models.events import OrderEvent as _OE
@@ -4523,11 +4563,11 @@ async def dispatch_order(
                                note=f"Switch livreur interne -> transporteur (Noest) : nouveau tracking {tracking}."))
                     order.livreur_id = None
                 order.tracking_number = tracking
+                order.carrier_stage = stage_key
+                order.carrier_stage_label = stage_label
                 order.status = "SHIPPED"
                 db.commit()
                 return {"success": True, "tracking_number": tracking, "partner": "noest"}
-            else:
-                raise HTTPException(502, "Noest n'a retourné aucun numéro de suivi.")
 
         elif c_id == "zr_express":
             from app.api.v1.delivery_partners import zr_push_order

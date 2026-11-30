@@ -432,7 +432,21 @@ function LivreurAssign({ order, onOrderUpdate, onDispatch, onStatusChange, isPen
       <div className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 space-y-2">
         <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Option 1 — Transporteur</p>
         {hasCarrierParcel ? (
-          <p className="text-[10px] font-bold text-cyan-700">📦 Colis créé chez le transporteur — suivi : {order.tracking_number}</p>
+          <div className="space-y-1">
+            <p className="text-[10px] font-bold text-cyan-700 flex items-center justify-between flex-wrap gap-1">
+              <span>📦 Colis créé chez le transporteur — suivi : {order.tracking_number}</span>
+              {(order as any).carrier_stage_label && (
+                <span className={cn(
+                  "px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border",
+                  (order as any).carrier_stage === 'upload'
+                    ? "bg-amber-50 text-amber-700 border-amber-200"
+                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                )}>
+                  {(order as any).carrier_stage_label}
+                </span>
+              )}
+            </p>
+          </div>
         ) : (order.status as string) !== 'CONFIRMED' ? (
           <div className="space-y-1.5">
             <p className="text-[10px] font-bold text-slate-400">Disponible une fois la commande Confirmée pour expédition.</p>
