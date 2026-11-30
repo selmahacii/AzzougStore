@@ -4525,10 +4525,10 @@ async def dispatch_order(
             # Validate the parcel via Noest's mandatory valid/order endpoint
             from app.api.carriers.noest import validate_noest_parcel, cancel_noest_draft
             validated, stage_key, stage_label, val_status, val_msg = await validate_noest_parcel(
-                client, base, token, guid, tracking
+                None, base, token, guid, tracking
             )
             if not validated:
-                cancelled = await cancel_noest_draft(client, base, token, guid, tracking)
+                cancelled = await cancel_noest_draft(None, base, token, guid, tracking)
                 if cancelled:
                     raise HTTPException(
                         val_status,

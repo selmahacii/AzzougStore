@@ -90,12 +90,15 @@ def format_noest_error_detail(r: httpx.Response) -> tuple[int, str]:
 
 
 async def _fetch_live_noest_stage(
-    client: httpx.AsyncClient,
+    client: Optional[httpx.AsyncClient],
     base: str,
     token: str,
     tracking: str,
 ) -> tuple[Optional[str], Optional[str]]:
     """Query Noest live tracking API for a single tracking number's latest stage."""
+    if client is None or getattr(client, "is_closed", False):
+        async with httpx.AsyncClient(timeout=TIMEOUT) as new_client:
+            return await _fetch_live_noest_stage(new_client, base, token, tracking)
     try:
         r = await client.post(
             f"{base}/api/public/get/trackings/info",
@@ -121,7 +124,7 @@ async def _fetch_live_noest_stage(
 
 
 async def validate_noest_parcel(
-    client: httpx.AsyncClient,
+    client: Optional[httpx.AsyncClient],
     base: str,
     token: str,
     guid: str,
@@ -132,6 +135,10 @@ async def validate_noest_parcel(
     Noest leaves /create/order parcels in unvalidated 'upload' draft state until validated.
     Returns (validated, stage_key, stage_label, err_status, err_message).
     """
+    if client is None or getattr(client, "is_closed", False):
+        async with httpx.AsyncClient(timeout=TIMEOUT) as new_client:
+            return await validate_noest_parcel(new_client, base, token, guid, tracking)
+
     payload = {"user_guid": guid, "tracking": tracking}
     last_status = 502
     last_msg = "Erreur de validation Noest"
@@ -188,13 +195,17 @@ async def validate_noest_parcel(
 
 
 async def cancel_noest_draft(
-    client: httpx.AsyncClient,
+    client: Optional[httpx.AsyncClient],
     base: str,
     token: str,
     guid: str,
     tracking: str,
 ) -> bool:
     """Best-effort deletion of an unvalidated draft parcel when valid/order fails."""
+    if client is None or getattr(client, "is_closed", False):
+        async with httpx.AsyncClient(timeout=TIMEOUT) as new_client:
+            return await cancel_noest_draft(new_client, base, token, guid, tracking)
+
     try:
         r = await client.post(
             f"{base}/api/public/delete/order",
