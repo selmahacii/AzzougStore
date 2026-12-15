@@ -11,6 +11,8 @@ import {
   RESERVED_APP_SLUGS,
   buildStoreMetadata,
   fetchMetaPublicConfigCached,
+  fetchStoreInitialProductsCached,
+  fetchStoreInitialReviewsCached,
   fetchStoresCached,
   getAppBaseUrl,
 } from '@/lib/server-fetchers';
@@ -38,7 +40,13 @@ export default async function Page({
     notFound();
   }
 
-  const metaAdsConfig = activeStore ? await fetchMetaPublicConfigCached(activeStore.id) : null;
+  const [metaAdsConfig, initialProductsData, initialReviewsData] = activeStore
+    ? await Promise.all([
+        fetchMetaPublicConfigCached(activeStore.id),
+        fetchStoreInitialProductsCached(activeStore.id),
+        fetchStoreInitialReviewsCached(activeStore.id),
+      ])
+    : [null, null, null];
   const baseUrl = getAppBaseUrl();
   const canonicalUrl = activeStore ? `${baseUrl}/${activeStore.slug}` : `${baseUrl}/${slug}`;
 
@@ -49,6 +57,8 @@ export default async function Page({
       initialStores={activeStore ? [activeStore] : stores}
       metaAdsConfig={metaAdsConfig}
       canonicalUrl={canonicalUrl}
+      initialProductsData={initialProductsData}
+      initialReviewsData={initialReviewsData}
     />
   );
 }

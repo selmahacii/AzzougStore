@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getBackendUrl } from '@/lib/backend-url';
 
 // ═══════════════════════════════════════════════════════════════
 // Next.js Middleware — Frontend-only concerns
@@ -60,24 +61,6 @@ async function resolveDomainToStore(hostname: string): Promise<{ storeId: string
     return { storeId: cached.storeId, storeSlug: cached.storeSlug };
   }
   try {
-    const getBackendUrl = () => {
-      let url = 'http://localhost:8003';
-      if (process.env.BACKEND_URL) {
-        url = process.env.BACKEND_URL;
-      } else {
-        const publicUrl = process.env.NEXT_PUBLIC_API_URL;
-        if (publicUrl && publicUrl.startsWith('http')) {
-          url = publicUrl;
-        } else if (process.env.VERCEL_URL) {
-          url = `https://${process.env.VERCEL_URL}/_/backend`;
-        }
-      }
-
-      if (url.includes('api.azghub.com')) {
-        return 'https://selmabcpdchozz00-azzoug-backend.hf.space';
-      }
-      return url;
-    };
     const backendUrl = getBackendUrl();
     const res = await fetch(`${backendUrl}/api/v1/stores/lookup/domain?domain=${lookupDomain}`, {
       headers: { 'x-internal-key': process.env.INTERNAL_API_KEY || 'development_key' },
@@ -119,6 +102,20 @@ export async function middleware(request: NextRequest) {
         const search = request.nextUrl.search;
         return NextResponse.redirect(
           new URL(`https://${storeMatch.storeSlug}.azghub.com${remainingPath}${search}`, request.url)
+        );
+      }
+    }
+  }
+
+  // Rewrite /lp/<slug>?store=<slug>&... (or ?store_id=<id>) to the ISR-cached /lp/[storeSlug]/[slug] route
+  // so query strings like ?fbclid=... never trigger dynamic SSR.
+  if (pathname.startsWith('/lp/')) {
+    const lpSlug = pathname.slice(4).replace(/\/+$/, '');
+    if (lpSlug && !lpSlug.includes('/')) {
+      const storeHint = request.nextUrl.searchParams.get('store') || request.nextUrl.searchParams.get('store_id');
+      if (storeHint && !storeHint.includes('/')) {
+        return NextResponse.rewrite(
+          new URL(`/lp/${encodeURIComponent(storeHint)}/${encodeURIComponent(lpSlug)}`, request.url)
         );
       }
     }

@@ -12,6 +12,7 @@ import {
   buildStoreMetadata,
   fetchMetaPublicConfigCached,
   fetchProductBySlugCached,
+  fetchStoreInitialProductsCached,
   fetchStoresCached,
   getAppBaseUrl,
 } from '@/lib/server-fetchers';
@@ -40,12 +41,13 @@ export default async function ProductPage({
     notFound();
   }
 
-  const [metaAdsConfig, product] = activeStore
+  const [metaAdsConfig, product, initialProductsData] = activeStore
     ? await Promise.all([
         fetchMetaPublicConfigCached(activeStore.id),
         fetchProductBySlugCached(activeStore.id, decodedProductSlug),
+        fetchStoreInitialProductsCached(activeStore.id),
       ])
-    : [null, null];
+    : [null, null, null];
 
   const baseUrl = getAppBaseUrl();
   const baseCanonical = activeStore ? `${baseUrl}/${activeStore.slug}` : `${baseUrl}/${slug}`;
@@ -61,6 +63,7 @@ export default async function ProductPage({
       metaAdsConfig={metaAdsConfig}
       canonicalUrl={canonicalUrl}
       product={product}
+      initialProductsData={initialProductsData}
     />
   );
 }

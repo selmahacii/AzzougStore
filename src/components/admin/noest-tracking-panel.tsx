@@ -56,7 +56,7 @@ export function NoestTrackingPanel({ orderId, trackingNumber, onShipped }: Props
     queryKey: ['noest-events', trackingNumber, storeId],
     queryFn: () => apiFetch<any>(`/api/v1/noest/track/${trackingNumber}${storeId ? `?store_id=${storeId}` : ''}`),
     enabled: !!trackingNumber,
-    refetchInterval: trackingNumber ? 60_000 : false,
+    refetchInterval: trackingNumber ? 180_000 : false,
     refetchIntervalInBackground: false,
   });
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft, ArrowRight, Check, CheckCircle, Package, ShoppingBag,
   MapPin, User, Loader2, Tag, X, Phone, Home, Building2, ShieldCheck, Truck, Search,
@@ -381,16 +382,56 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
   const [promoError, setPromoError] = useState('');
   const [orderDiscount, setOrderDiscount] = useState(0);
 
-  const [deliveryFee, setDeliveryFee] = useState<number | null>(null);
-  const [deliveryLoading, setDeliveryLoading] = useState(false);
-
   const [customerInfo, setCustomerInfo] = useState<CustomerInfo>({
     firstName: '', lastName: '', phone: '', phone2: '',
     wilaya: '', commune: '', address: '', deliveryType: 'HOME',
   });
 
-  const [availablePartners, setAvailablePartners] = useState<any[]>([]);
   const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
+
+  const productIdsKey = useMemo(
+    () => Array.from(new Set(items.map(i => i.product?.id || '').filter(Boolean))).sort().join(','),
+    [items]
+  );
+
+  const availabilityQuery = useQuery<any[]>({
+    queryKey: ['delivery-availability', activeStore?.id, productIdsKey],
+    enabled: !!activeStore?.id,
+    staleTime: 10 * 60 * 1000,
+    queryFn: async () => {
+      const r = await fetch(`/api/v1/delivery-partners/availability?storeId=${activeStore!.id}&productIds=${productIdsKey}`);
+      const res = await r.json();
+      return res.success ? res.data : (Array.isArray(res) ? res : []);
+    },
+  });
+
+  const availablePartners = availabilityQuery.data ?? [];
+
+  useEffect(() => {
+    if (availablePartners.length > 0 && !selectedPartnerId) {
+      setSelectedPartnerId(availablePartners[0].id);
+    }
+  }, [availablePartners, selectedPartnerId]);
+
+  const effectivePartnerId = selectedPartnerId || availablePartners[0]?.id || null;
+  const wilayaNumericId = customerInfo.wilaya
+    ? (WILAYAS as readonly string[]).indexOf(customerInfo.wilaya as any) + 1
+    : 0;
+
+  const calculateQuery = useQuery<number | null>({
+    queryKey: ['delivery-calculate', activeStore?.id, effectivePartnerId, wilayaNumericId || customerInfo.wilaya, customerInfo.deliveryType, productIdsKey],
+    enabled: !!customerInfo.wilaya && !!activeStore?.id && !!effectivePartnerId,
+    staleTime: 10 * 60 * 1000,
+    queryFn: async () => {
+      const r = await fetch(`/api/v1/delivery-partners/calculate?partnerId=${effectivePartnerId}&wilayaId=${wilayaNumericId || customerInfo.wilaya}&type=${customerInfo.deliveryType}&productIds=${productIdsKey}`);
+      const res: any = await r.json();
+      const fee = res.success ? res.data?.fee : (res.fee ?? null);
+      return typeof fee === 'number' ? fee : null;
+    },
+  });
+
+  const deliveryFee = calculateQuery.data ?? null;
+  const deliveryLoading = calculateQuery.isFetching;
 
   const baseT = useCheckoutTheme(activeStore);
   const T = forceTemplate ? { ...baseT, tpl: forceTemplate } : baseT;
@@ -462,37 +503,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
     });
   }, [finalTotal, items]);
 
-  useEffect(() => {
-    if (!activeStore) return;
-    const pIds = items.map(i => i.product?.id || '').filter(Boolean).join(',');
-    fetch(`/api/v1/delivery-partners/availability?storeId=${activeStore.id}&productIds=${pIds}`)
-      .then(r => r.json())
-      .then(res => {
-        const list = res.success ? res.data : (Array.isArray(res) ? res : []);
-        setAvailablePartners(list);
-        if (list.length > 0 && !selectedPartnerId) {
-          setSelectedPartnerId(list[0].id);
-        }
-      })
-      .catch(() => setAvailablePartners([]));
-  }, [items, activeStore]);
-
-  useEffect(() => {
-    if (!customerInfo.wilaya || !activeStore) return;
-    const pId = selectedPartnerId || availablePartners[0]?.id;
-    if (!pId) return;
-    setDeliveryLoading(true);
-    const productIds = items.map(i => i.product?.id || '').filter(Boolean).join(',');
-    const wilayaId = (WILAYAS as readonly string[]).indexOf(customerInfo.wilaya as any) + 1;
-    fetch(`/api/v1/delivery-partners/calculate?partnerId=${pId}&wilayaId=${wilayaId || customerInfo.wilaya}&type=${customerInfo.deliveryType}&productIds=${productIds}`)
-      .then(r => r.json())
-      .then((res: any) => {
-        const fee = res.success ? res.data?.fee : (res.fee ?? null);
-        if (typeof fee === 'number') setDeliveryFee(fee);
-      })
-      .catch(() => {})
-      .finally(() => setDeliveryLoading(false));
-  }, [customerInfo.wilaya, customerInfo.deliveryType, activeStore, selectedPartnerId, availablePartners, items]);
+  // Delivery partner availability and fee calculation are cached by React Query above (keyed by stable productIdsKey).
 
   // Track abandoned cart
   useEffect(() => {

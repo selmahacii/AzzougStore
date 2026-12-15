@@ -123,7 +123,7 @@ export default function AdminHeader() {
       queryFn: () =>
          apiFetch<PaginatedResponse<Order>>(`/api/v1/orders?store_id=${storeId}&status=NEW&pageSize=5`, { silent: true }),
       enabled: Boolean(storeId && isAuthenticated && currentUser),
-      refetchInterval: 120000,
+      refetchInterval: 300_000,
       refetchIntervalInBackground: false,
       retry: false,
    });

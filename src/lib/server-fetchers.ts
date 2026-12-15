@@ -1,5 +1,5 @@
 import { cache } from 'react';
-import { getBackendUrl } from '@/lib/utils';
+import { getBackendUrl } from '@/lib/backend-url';
 import type { Store } from '@/lib/types';
 import type { Metadata } from 'next';
 
@@ -165,13 +165,54 @@ export async function buildStoreMetadata(slug: string, productSlug?: string): Pr
   };
 }
 
+export const fetchStoreInitialProductsCached = cache(async (
+  storeId: string,
+): Promise<{ data: any[]; categories: string[] } | null> => {
+  if (!storeId) return null;
+  const backendUrl = getBackendUrl();
+  try {
+    const res = await fetch(
+      `${backendUrl}/api/v1/products?store_id=${encodeURIComponent(storeId)}&pageSize=8&is_active=true&include_categories=true`,
+      { next: { revalidate: 300, tags: ['products', `products:${storeId}`] } }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return {
+      data: (json.data ?? []) as any[],
+      categories: (json.categories ?? []) as string[],
+    };
+  } catch {
+    return null;
+  }
+});
+
+export const fetchStoreInitialReviewsCached = cache(async (
+  storeId: string,
+): Promise<{ reviews: any[] } | null> => {
+  if (!storeId) return null;
+  const backendUrl = getBackendUrl();
+  try {
+    const res = await fetch(
+      `${backendUrl}/api/v1/reviews?store_id=${encodeURIComponent(storeId)}&pageSize=6&approved=true`,
+      { next: { revalidate: 300, tags: ['reviews', `reviews:${storeId}`] } }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return {
+      reviews: (json.reviews ?? []) as any[],
+    };
+  } catch {
+    return null;
+  }
+});
+
 export async function resolveStoreForLp(stores: Store[], hint: { storeId?: string; storeSlug?: string }) {
   if (hint.storeId) {
     const matched = stores.find((s) => s.id === hint.storeId) ?? null;
     return { storeId: hint.storeId, matchedStore: matched };
   }
   const matched = hint.storeSlug
-    ? (stores.find((s) => s.slug === hint.storeSlug) ?? null)
+    ? (stores.find((s) => s.slug === hint.storeSlug || s.id === hint.storeSlug) ?? null)
     : (stores[0] ?? null);
   return { storeId: matched?.id ?? '', matchedStore: matched };
 }

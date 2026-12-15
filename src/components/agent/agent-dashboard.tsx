@@ -654,8 +654,8 @@ function OrderDrawer({ order, onClose, onStatusChange, isPending, currentUser, o
       // for minutes while the drawer sits open — the exact gap that let a
       // confirmatrice see "3 en stock" and then get rejected with "Stock
       // insuffisant" on save.
-      staleTime: 10_000,
-      refetchInterval: isEditing ? 10_000 : false,
+      staleTime: 60_000,
+      refetchInterval: isEditing ? 60_000 : false,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: true,
     })),
@@ -2861,8 +2861,8 @@ export default function AgentDashboard() {
     },
     enabled: !!user?.id && (showAllStores || !!activeStore?.id),
     placeholderData: (prev) => prev,
-    staleTime: 60 * 1000,
-    refetchInterval: 180000,
+    staleTime: 2 * 60 * 1000,
+    refetchInterval: 300_000,
     refetchIntervalInBackground: false,
   });
 
@@ -2916,8 +2916,8 @@ export default function AgentDashboard() {
       return apiFetch<any>(url, { allStores: true });
     },
     enabled: !!user?.id && (showAllStores || !!activeStore?.id),
-    staleTime: 60 * 1000,
-    refetchInterval: 180000,
+    staleTime: 2 * 60 * 1000,
+    refetchInterval: 300_000,
     refetchIntervalInBackground: false,
   });
 

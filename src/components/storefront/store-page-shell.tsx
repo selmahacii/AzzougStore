@@ -14,11 +14,14 @@ interface StorePageShellProps {
   metaAdsConfig: any;
   canonicalUrl: string;
   product?: any;
+  initialProductsData?: { data: any[]; categories: string[] } | null;
+  initialReviewsData?: { reviews: any[] } | null;
 }
 
 /**
  * Shared server shell for storefront routes (/[slug] and /[slug]/p/[productSlug]).
- * Hydrates only the resolved tenant store when matched, reducing RSC payload and SSR CPU.
+ * Hydrates only the resolved tenant store + ISR product/review snapshot when matched,
+ * eliminating redundant client-side /api/v1/products & /reviews requests on load.
  */
 export function StorePageShell({
   slug,
@@ -27,6 +30,8 @@ export function StorePageShell({
   metaAdsConfig,
   canonicalUrl,
   product,
+  initialProductsData,
+  initialReviewsData,
 }: StorePageShellProps) {
   const productSchema = product
     ? {
@@ -57,6 +62,9 @@ export function StorePageShell({
         initialUser={null}
         initialStores={storesToHydrate}
         activeStoreSlug={activeStore ? slug : undefined}
+        initialProductsData={initialProductsData}
+        initialReviewsData={initialReviewsData}
+        initialProduct={product}
       />
       <Suspense fallback={null}>
         <UrlSync />

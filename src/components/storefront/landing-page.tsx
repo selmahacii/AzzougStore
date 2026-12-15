@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   ShieldCheck, Truck, RotateCcw, Star, Phone,
   ShoppingCart, CheckCircle, ArrowRight, Package, Zap, ChevronDown,
@@ -88,27 +89,21 @@ export function LandingPage() {
     { n: '03', title: t('received'),   desc: t('receivedDesc') },
   ];
 
+  const { data: activeQueryData } = useQuery({
+    queryKey: ['store-products', activeStore?.id, 'active', 8],
+    queryFn: () => apiFetch<{ success: boolean; data: Product[] }>(`/api/v1/products?store_id=${activeStore!.id}&pageSize=8&is_active=true&include_categories=true`),
+    enabled: !!activeStore?.id,
+    staleTime: 10 * 60 * 1000,
+  });
+
   useEffect(() => {
     if (!activeStore) return;
-    apiFetch<any>(`/api/v1/products/?store_id=${activeStore.id}&is_featured=true&pageSize=6&is_active=true`)
-      .then(res => {
-        const items: Product[] = res.data ?? [];
-        if (items.length > 0) {
-          setProducts(items);
-          setHero(items[0] ?? null);
-        } else {
-          // Fallback to active products
-          apiFetch<any>(`/api/v1/products/?store_id=${activeStore.id}&pageSize=6&is_active=true`)
-            .then(resFallback => {
-              const fallbackItems: Product[] = resFallback.data ?? [];
-              setProducts(fallbackItems);
-              setHero(fallbackItems[0] ?? null);
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
-  }, [activeStore]);
+    const allActive = (activeQueryData?.data ?? []).filter((p: Product) => p.is_active !== false);
+    const featuredItems = allActive.filter((p: Product) => p.featured).slice(0, 6);
+    const resolved = featuredItems.length > 0 ? featuredItems : allActive.slice(0, 6);
+    setProducts(resolved);
+    setHero(resolved[0] ?? null);
+  }, [activeStore, activeQueryData]);
 
   const handleAddToCart = (product: Product) => {
     addItem(product, 1);

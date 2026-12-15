@@ -34,7 +34,7 @@ export function ZRExpressTrackingPanel({ orderId, trackingNumber, partnerId, onS
   const trackQuery = useQuery({
     queryKey: ['zr-track', orderId, trackingNumber],
     enabled: !!trackingNumber && !!partnerId,
-    refetchInterval: 120_000,
+    refetchInterval: 180_000,
     refetchIntervalInBackground: false,
     queryFn: async () => {
       const res: any = await apiFetch(

@@ -59,7 +59,7 @@ export function YalidineTrackingPanel({ orderId, trackingNumber, onShipped }: Pr
           return json as TrackingData;
         }),
     enabled: !!trackingNumber && !!storeId,
-    refetchInterval: trackingNumber ? 60_000 : false,
+    refetchInterval: trackingNumber ? 180_000 : false,
     refetchIntervalInBackground: false,
   });
 
