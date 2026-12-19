@@ -19,18 +19,18 @@ import { LpPageShell } from '@/components/storefront/lp-page-shell';
 export async function generateMetadata({
   params,
 }: {
-  params: Promise<{ storeSlug: string; slug: string }>;
+  params: Promise<{ slug: string; lpSlug: string }>;
 }): Promise<Metadata> {
-  const { storeSlug, slug } = await params;
-  return buildLpMetadata(slug, { storeSlug, revalidateSeconds: 300 });
+  const { slug: storeSlug, lpSlug } = await params;
+  return buildLpMetadata(lpSlug, { storeSlug, revalidateSeconds: 300 });
 }
 
 export default async function TenantLpPage({
   params,
 }: {
-  params: Promise<{ storeSlug: string; slug: string }>;
+  params: Promise<{ slug: string; lpSlug: string }>;
 }) {
-  const { storeSlug, slug } = await params;
+  const { slug: storeSlug, lpSlug } = await params;
   const stores = await fetchStoresCached();
   const { storeId, matchedStore } = await resolveStoreForLp(stores, { storeSlug });
 
@@ -39,7 +39,7 @@ export default async function TenantLpPage({
   }
 
   const [lp, metaAdsConfig] = await Promise.all([
-    fetchLandingPageCached(slug, storeId, 300),
+    fetchLandingPageCached(lpSlug, storeId, 300),
     fetchMetaPublicConfigCached(storeId),
   ]);
 
@@ -52,7 +52,7 @@ export default async function TenantLpPage({
       lp={lp}
       matchedStore={matchedStore}
       metaAdsConfig={metaAdsConfig}
-      slug={slug}
+      slug={lpSlug}
     />
   );
 }

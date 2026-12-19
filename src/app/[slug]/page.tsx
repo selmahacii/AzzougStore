@@ -33,6 +33,9 @@ export default async function Page({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  if (slug.includes('.')) {
+    notFound();
+  }
   const stores = await fetchStoresCached();
   const activeStore = stores.find((s) => s.slug === slug);
 
