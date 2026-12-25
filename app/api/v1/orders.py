@@ -2176,7 +2176,7 @@ def create_order(
         pass
 
     try:
-        from sqlalchemy import or_
+        from sqlalchemy import and_, or_
         # If this completes an abandoned cart, upgrade it instead of creating duplicate
         existing = None
         if order_in.abandoned_cart_id:
@@ -2333,9 +2333,21 @@ def create_order(
                     logger.debug("Advisory lock skipped/unavailable: %s", lock_err)
 
                 _idem_window = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=3)
+                _recent_attempt = Order.created_at >= _idem_window
+                if order_in.abandoned_cart_id:
+                    # The storefront retries when the response was lost. The draft was
+                    # already upgraded by the first attempt, but it may have been
+                    # created long before: match it on its upgrade time instead.
+                    _recent_attempt = or_(
+                        _recent_attempt,
+                        and_(
+                            Order.id == order_in.abandoned_cart_id,
+                            Order.updated_at >= _idem_window,
+                        ),
+                    )
                 _recent_query = db.query(Order).filter(
                     func.right(func.regexp_replace(Order.customer_phone, r'\D', '', 'g'), 8) == phone_digits[-8:],
-                    Order.created_at >= _idem_window,
+                    _recent_attempt,
                     Order.is_deleted == False,
                     Order.status.notin_(["CANCELLED", "RETURNED"]),
                 )

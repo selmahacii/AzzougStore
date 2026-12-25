@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Truck, Package } from 'lucide-react';
 import { useCartStore } from '@/store/cart-store';
 import { useAppStore } from '@/store/app-store';
@@ -9,6 +9,7 @@ import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/use-translation';
 import { FloatingLanguageSwitcher } from '@/components/storefront/floating-language-switcher';
+import { extendVariantSelection } from '@/lib/lp-variants';
 import { optimizeCloudinaryUrl } from '@/lib/image-optimize';
 
 interface DzCodRendererProps {
@@ -82,13 +83,14 @@ const parseBannerImages = (urlStr: string | null | undefined): string[] => {
 };
 
 export default function DzCodRenderer({ data }: DzCodRendererProps) {
-  const [selectedVariants, setSelectedVariants] = useState<any[]>([]);
+  const [selectedVariants, setSelectedVariants] = useState<any[]>(() =>
+    extendVariantSelection(data.product?.variants, [], (data as any).offers?.[0]?.quantity ?? 1),
+  );
   const [quantity, setQuantity] = useState(1);
   const [selectedOfferIndex, setSelectedOfferIndex] = useState(0);
-  const [mounted, setMounted] = useState(false);
   const [zoomPos, setZoomPos] = useState({ x: 50, y: 50 });
   const [isZoomed, setIsZoomed] = useState(false);
-  const { t, dir } = useTranslation();
+  const { t, dir, locale } = useTranslation();
   const [showStickyCta, setShowStickyCta] = useState(true);
   const [selectedActiveImage, setSelectedActiveImage] = useState<string | null>(null);
 
@@ -100,10 +102,13 @@ export default function DzCodRenderer({ data }: DzCodRendererProps) {
   const productDesc = data.product_desc || data.product?.description;
   const discount = comparePrice && price ? Math.round((1 - price / comparePrice) * 100) : 0;
 
-  const offers = (data as any).offers && (data as any).offers.length > 0 ? (data as any).offers : [
+  // Memoised: the effects below depend on `offers`, and a new array on every
+  // render made them set state again on every render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const offers = useMemo<any[]>(() => (data as any).offers && (data as any).offers.length > 0 ? (data as any).offers : [
     { quantity: 1, price: price ?? 0, compare_price: comparePrice ?? 0, name: `1 ${t('piece')}`, desc: t('tryProduct') },
     { quantity: 2, price: (price ?? 0) * 2, compare_price: (comparePrice ?? 0) * 2, name: `2 ${t('pieces')}`, desc: t('profitOffer'), popular: true }
-  ];
+  ], [data, price, comparePrice, locale]);
   // Plafond de commande — même garde-fou que landing-page-renderer.tsx
   // (bug confirmé : 20 en stock, commande passée à 21 via ce stepper de
   // quantité). Le backend (reserve_stock) reste la source de vérité ;
@@ -114,10 +119,6 @@ export default function DzCodRenderer({ data }: DzCodRendererProps) {
     const available = Math.max(0, p.stock || 0);
     return available > 0 ? available : undefined;
   })();
-
-  useEffect(() => { 
-    setMounted(true); 
-  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -161,41 +162,8 @@ export default function DzCodRenderer({ data }: DzCodRendererProps) {
     : (data.product?.images || []);
 
   useEffect(() => {
-    if (data.product?.variants && data.product.variants.length > 0) {
-      const grouped: Record<string, any[]> = {};
-      data.product.variants.forEach((v: any) => {
-        if (!grouped[v.name]) grouped[v.name] = [];
-        grouped[v.name].push(v);
-      });
-      data.product.variants.forEach((v: any) => {
-        if (v.sub_variants && v.sub_variants.length > 0) {
-          const firstSub = v.sub_variants[0];
-          if (firstSub && firstSub.name && !grouped[firstSub.name]) {
-            grouped[firstSub.name] = [];
-          }
-        }
-      });
-
-      const targetQty = (offers && offers.length > 0 && offers[selectedOfferIndex]) ? offers[selectedOfferIndex].quantity : quantity;
-      setSelectedVariants(prev => {
-        const newVars = [...prev];
-        while (newVars.length < targetQty) {
-          const itemSelection: Record<string, any> = {};
-          Object.keys(grouped).forEach(name => {
-            const mainVar = grouped[name]?.[0];
-            if (mainVar) {
-              itemSelection[name] = mainVar;
-              if (mainVar.sub_variants && mainVar.sub_variants.length > 0) {
-                const firstSub = mainVar.sub_variants[0];
-                itemSelection[firstSub.name] = firstSub;
-              }
-            }
-          });
-          newVars.push(itemSelection);
-        }
-        return newVars.slice(0, targetQty);
-      });
-    }
+    const targetQty = offers[selectedOfferIndex]?.quantity ?? quantity;
+    setSelectedVariants(prev => extendVariantSelection(data.product?.variants, prev, targetQty));
   }, [data.product, quantity, selectedOfferIndex, offers]);
 
   useEffect(() => {
@@ -284,14 +252,6 @@ export default function DzCodRenderer({ data }: DzCodRendererProps) {
       useCartStore.getState().addItem(syntheticProduct as any, qty, undefined, undefined, unitPrice);
     }
   }, [data.product, data.id, data.price, data.product_name, data.headline, data.slug, data.subtitle, heroImage, selectedVariants, selectedOfferIndex, offers, quantity, maxOrderableQuantity]);
-
-  if (!mounted) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAFAFA] text-slate-900">
-        <div className="size-8 rounded-full border-2 border-slate-200 border-t-red-600 animate-spin" />
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans pb-12" dir={dir}>

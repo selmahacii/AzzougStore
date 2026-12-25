@@ -2,6 +2,7 @@ import LandingPageRenderer from '@/components/storefront/landing-page-renderer';
 import DzCodRenderer from '@/components/storefront/dz-cod-renderer';
 import { StorefrontIntegrations } from '@/components/storefront/store-integrations';
 import { HydrateStore } from '@/components/app/hydrate-store';
+import { StorefrontDefaultsProvider } from '@/components/storefront/storefront-defaults';
 import { ServerSeo } from '@/components/storefront/server-seo';
 import { getAppBaseUrl, type LpData } from '@/lib/server-fetchers';
 import type { Store } from '@/lib/types';
@@ -32,9 +33,13 @@ export function LpPageShell({ lp, matchedStore, metaAdsConfig, slug }: LpPageShe
       />
       <StorefrontIntegrations config={metaAdsConfig} lpId={lp.id} />
       {lp.template === 'dz_cod' ? (
-        <DzCodRenderer data={lp} />
+        <StorefrontDefaultsProvider locale={matchedStore?.language || 'fr'} store={matchedStore}>
+          <DzCodRenderer data={lp} />
+        </StorefrontDefaultsProvider>
       ) : (
-        <LandingPageRenderer data={lp} />
+        <StorefrontDefaultsProvider locale="ar" store={matchedStore}>
+          <LandingPageRenderer data={lp} />
+        </StorefrontDefaultsProvider>
       )}
     </>
   );
