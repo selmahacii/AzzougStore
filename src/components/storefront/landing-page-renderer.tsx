@@ -6,9 +6,10 @@ import {
   CheckCircle, CheckCheck, ChevronDown, ChevronUp, ArrowRight,
   ShoppingBag, Check,
 } from 'lucide-react';
-import { motion } from 'framer-motion';
 import { useCartStore } from '@/store/cart-store';
 import { useAppStore } from '@/store/app-store';
+import { useStorefrontDefaults } from '@/components/storefront/storefront-defaults';
+import { extendVariantSelection } from '@/lib/lp-variants';
 import { CheckoutForm } from '@/components/storefront/checkout-form';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -137,12 +138,16 @@ const getExpandedVariants = (selected: any[], count: number) => {
 };
 
 export default function LandingPageRenderer({ data }: { data: LpData }) {
-  const activeStore = useAppStore((s) => s.activeStore);
+  const defaults = useStorefrontDefaults();
+  const activeStore = useAppStore((s) => s.activeStore) ?? defaults.store ?? null;
   const [openFaq, setOpenFaq] = useState<number | null>(null);
-  const [selectedVariants, setSelectedVariants] = useState<any[]>([]);
+  const [selectedVariants, setSelectedVariants] = useState<any[]>(() =>
+    // Preselected during the server render too, so the HTML already contains
+    // the right hero photo instead of swapping it after hydration.
+    extendVariantSelection(data.product?.variants, [], (data as any).offers?.[0]?.quantity ?? 1),
+  );
   const [quantity, setQuantity] = useState(1);
   const [selectedOfferIndex, setSelectedOfferIndex] = useState(0);
-  const [mounted, setMounted] = useState(false);
   const [zoomPos, setZoomPos] = useState({ x: 50, y: 50 });
   const [isZoomed, setIsZoomed] = useState(false);
   const { t, dir, setLocale } = useTranslation();
@@ -151,7 +156,6 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
   const [selectedActiveImage, setSelectedActiveImage] = useState<string | null>(null);
 
   useEffect(() => {
-    setMounted(true);
     if (setLocale) {
       setLocale('ar');
     }
@@ -221,42 +225,8 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
     : (data.product?.images || []);
 
   useEffect(() => {
-    if (data.product?.variants && data.product.variants.length > 0) {
-      const grouped: Record<string, any[]> = {};
-      data.product.variants.forEach((v: any) => {
-        if (!grouped[v.name]) grouped[v.name] = [];
-        grouped[v.name].push(v);
-      });
-      data.product.variants.forEach((v: any) => {
-        if (v.sub_variants && v.sub_variants.length > 0) {
-          const firstSub = v.sub_variants[0];
-          if (firstSub && firstSub.name && !grouped[firstSub.name]) {
-            grouped[firstSub.name] = [];
-          }
-        }
-      });
-
-      const rawOffers = (data as any).offers;
-      const targetQty = rawOffers && rawOffers.length > 0 && rawOffers[selectedOfferIndex] ? rawOffers[selectedOfferIndex].quantity : quantity;
-      setSelectedVariants(prev => {
-        const newVars = [...prev];
-        while (newVars.length < targetQty) {
-          const itemSelection: Record<string, any> = {};
-          Object.keys(grouped).forEach(name => {
-            const mainVar = grouped[name]?.[0];
-            if (mainVar) {
-              itemSelection[name] = mainVar;
-              if (mainVar.sub_variants && mainVar.sub_variants.length > 0) {
-                const firstSub = mainVar.sub_variants[0];
-                itemSelection[firstSub.name] = firstSub;
-              }
-            }
-          });
-          newVars.push(itemSelection);
-        }
-        return newVars.slice(0, targetQty);
-      });
-    }
+    const targetQty = (data as any).offers?.[selectedOfferIndex]?.quantity ?? quantity;
+    setSelectedVariants(prev => extendVariantSelection(data.product?.variants, prev, targetQty));
   }, [data.product, data, quantity, selectedOfferIndex]);
 
   const handleSelectVariant = (variant: any) => {
@@ -378,7 +348,6 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
   const selectedVariantsSerialized = JSON.stringify(selectedVariants);
 
   useEffect(() => {
-    if (!mounted) return;
     const qty = maxOrderableQuantity !== undefined
       ? Math.min(currentOffer.quantity, maxOrderableQuantity)
       : currentOffer.quantity;
@@ -436,17 +405,7 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
       useCartStore.getState().clearCart();
       useCartStore.getState().addItem(syntheticProduct as any, qty, undefined, undefined, unitPrice);
     }
-  }, [mounted, data.product, data.id, data.product_name, data.headline, data.slug, data.subtitle, data.compare_price, heroImage, selectedVariantsSerialized, currentOffer.price, currentOffer.quantity, maxOrderableQuantity]);
-
-  if (!mounted) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAFAFA] text-slate-900 font-sans">
-        <div className="flex flex-col items-center gap-4">
-          <div className="size-8 rounded-full border-2 border-slate-200 border-t-slate-800 animate-spin" />
-        </div>
-      </div>
-    );
-  }
+  }, [data.product, data.id, data.product_name, data.headline, data.slug, data.subtitle, data.compare_price, heroImage, selectedVariantsSerialized, currentOffer.price, currentOffer.quantity, maxOrderableQuantity]);
 
   const scrollToSection = (id: string) => {
     const el = document.getElementById(id);
@@ -694,6 +653,8 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
                               <img 
                                 src={optimizeCloudinaryUrl(item.url, 160)} 
                                 alt={item.label} 
+                                loading="lazy"
+                                decoding="async"
                                 className="size-full object-cover" 
                                 onError={(e) => {
                                   const btn = e.currentTarget.closest('button');
@@ -718,7 +679,7 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
               <div className={cn("rounded-3xl border shadow-xl p-6 sm:p-8 relative", isDark ? "border-white/10 bg-[#0A0A0A]" : "border-slate-200/60 bg-white")}>
                 
                 {/* Checkout Form (contains fields at top, selectors in middle, CTA at bottom) */}
-                <div id="checkout-form-container">
+                <div id="checkout-form-container" className="scroll-mt-20">
                   <div className="text-center mb-6 px-4">
                     <p className={cn("text-lg sm:text-xl font-black tracking-wide leading-relaxed", isDark ? "text-white" : "text-slate-900")}>
                       للطلب، يرجى ادخال معلوماتك هنا
@@ -1110,14 +1071,16 @@ export default function LandingPageRenderer({ data }: { data: LpData }) {
 
       {/* Sticky Bottom CTA on Mobile */}
       <div className="fixed bottom-0 left-0 right-0 z-40 p-3 bg-white/90 dark:bg-black/90 backdrop-blur-md border-t border-slate-200/60 dark:border-white/10 flex justify-center items-center shadow-[0_-8px_30px_rgb(0,0,0,0.12)] md:hidden">
-        <button
-          onClick={() => scrollToSection('checkout-form-container')}
+        {/* A real link: it reaches the form even before the JavaScript has loaded. */}
+        <a
+          href="#checkout-form-container"
+          onClick={(e) => { e.preventDefault(); scrollToSection('checkout-form-container'); }}
           className="w-full py-3.5 rounded-xl text-white font-black uppercase tracking-wider text-xs shadow-md active:scale-[0.97] transition-all flex items-center justify-center gap-2"
           style={{ backgroundColor: primary }}
         >
           <ShoppingBag className="size-4" />
           <span>اضغط هنا للطلب</span>
-        </button>
+        </a>
       </div>
 
     </div>

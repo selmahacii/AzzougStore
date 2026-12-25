@@ -15,12 +15,14 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { useAppStore } from '@/store/app-store';
+import { useStorefrontDefaults } from '@/components/storefront/storefront-defaults';
 import { useCartStore } from '@/store/cart-store';
 import { formatPrice } from '@/lib/format';
 import { useTranslation } from '@/hooks/use-translation';
 import { cn } from '@/lib/utils';
 import { trackMetaEvent, getOrCreateCheckoutAttemptId, clearCheckoutAttemptId } from '@/lib/meta-tracking';
 import { attributionPayload } from '@/lib/attribution';
+import { submitWithRetry } from '@/lib/submit-with-retry';
 import { WILAYAS, DEFAULT_DELIVERY_FEE, getDeliveryFee } from '@/lib/types';
 import { optimizeCloudinaryUrl } from '@/lib/image-optimize';
 import type { CartItem, ApiResponse } from '@/lib/types';
@@ -356,7 +358,8 @@ function calculateDeliveryFeeSync({
 }
 
 export function CheckoutForm({ isInline = false, forceTemplate, children }: { isInline?: boolean; forceTemplate?: string; children?: React.ReactNode }) {
-  const activeStore = useAppStore((s) => s.activeStore);
+  const defaults = useStorefrontDefaults();
+  const activeStore = useAppStore((s) => s.activeStore) ?? defaults.store ?? null;
   const setStorefrontView = useAppStore((s) => s.setStorefrontView);
   const setSelectedProductSlug = useAppStore((s) => s.setSelectedProductSlug);
   const items = useCartStore((s) => s.items);
@@ -386,6 +389,18 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
     firstName: '', lastName: '', phone: '', phone2: '',
     wilaya: '', commune: '', address: '', deliveryType: 'HOME',
   });
+
+  // The form is visible before React takes over. Keep what a fast shopper
+  // already typed, which the first state update would otherwise erase.
+  useEffect(() => {
+    if (!isInline) return;
+    const typed = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
+    const phone = typed('phone');
+    const firstName = typed('firstName');
+    if (phone || firstName) {
+      setCustomerInfo(info => ({ ...info, phone: info.phone || phone, firstName: info.firstName || firstName }));
+    }
+  }, [isInline]);
 
   const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
 
@@ -507,7 +522,9 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
 
   // Track abandoned cart
   useEffect(() => {
-    if (!activeStore || items.length === 0 || orderSuccess) return;
+    // Never while the order is being sent: a draft saved after the order turns
+    // that order back into an abandoned cart on the server.
+    if (!activeStore || items.length === 0 || orderSuccess || submitting) return;
     
     // We only track abandoned carts if a valid phone number (exactly 10 digits) has been entered.
     // This ensures every abandoned cart listed in the agent dashboard is actionable.
@@ -565,7 +582,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
     }, 2000); // 2 seconds debounce
 
     return () => clearTimeout(timeoutId);
-  }, [customerInfo, items, activeStore, cartSubtotal, finalTotal, abandonedCartId, orderSuccess, selectedPartnerId]);
+  }, [customerInfo, items, activeStore, cartSubtotal, finalTotal, abandonedCartId, orderSuccess, submitting, selectedPartnerId]);
 
   const handleApplyPromo = useCallback(async () => {
     if (!promoCode.trim() || !activeStore) return;
@@ -633,6 +650,15 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
   };
   const handleBack = () => setStep(s => Math.max(s - 1, 0));
 
+  const connectionError = dir === 'rtl'
+    ? 'تعذر الاتصال. معلوماتك محفوظة، يرجى الضغط على زر الطلب مرة أخرى.'
+    : 'Erreur de connexion. Vos informations sont conservées, réessayez.';
+
+  // The submit button sits well below the error banner on a phone.
+  useEffect(() => {
+    if (errors.general) document.getElementById('checkout-general-error')?.scrollIntoView({ block: 'center' });
+  }, [errors.general]);
+
   const handleSubmit = async () => {
     if (!activeStore || items.length === 0) return;
     if (submittingRef.current) return; // block concurrent submissions
@@ -679,16 +705,13 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
         ...attributionPayload(),
       };
 
-      console.log('Sending order payload:', payload);
-      
-      const res = await fetch('/api/v1/orders', {
+      const res = await submitWithRetry('/api/v1/orders', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify(payload),
       });
       const json = await res.json();
-      console.log('Order response status:', res.status, 'data:', json);
       // FastAPI returns the order object directly (not wrapped in { success, data })
       if (res.ok && (json.id || json.order_number || json.orderNumber)) {
         // Purchase is DELIBERATELY never fired from here. It used to be
@@ -718,12 +741,14 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
         setStep(2);
         setOrderSuccess(true);
       } else {
-        const msg = json.detail ?? json.message ?? 'Une erreur est survenue. Veuillez réessayer.';
+        const msg = res.status >= 502
+          ? connectionError
+          : json.detail ?? json.message ?? 'Une erreur est survenue. Veuillez réessayer.';
         setErrors({ general: typeof msg === 'string' ? msg : JSON.stringify(msg) });
         handleBack();
       }
     } catch {
-      setErrors({ general: 'Erreur de connexion. Vérifiez votre réseau et réessayez.' });
+      setErrors({ general: connectionError });
       handleBack();
     } finally {
       submittingRef.current = false;
@@ -947,7 +972,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
             )}
 
             {errors.general && (
-              <div className="border px-4 py-3 text-sm text-red-400"
+              <div id="checkout-general-error" className="border px-4 py-3 text-sm text-red-400"
                 style={{ backgroundColor: 'rgba(239,68,68,0.08)', borderColor: 'rgba(239,68,68,0.2)', borderRadius: T.radius }}>
                 {errors.general}
               </div>
@@ -1247,7 +1272,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
                 <div className="divide-y" style={{ borderColor: T.dividerColor }}>
                   <div className="flex justify-between px-4 py-2.5 text-xs font-semibold" style={{ color: T.textSecondary }}>
                     <span>{t('subtotal')}</span>
-                    <span className="tabular-nums font-mono" style={{ color: T.textPrimary }}>{formatPrice(cartSubtotal)}</span>
+                    <span className="tabular-nums font-mono" style={{ color: T.textPrimary }}>{items.length > 0 ? formatPrice(cartSubtotal) : '…'}</span>
                   </div>
                   <div className="flex justify-between px-4 py-2.5 text-xs font-semibold" style={{ color: T.textSecondary }}>
                     <span className="flex items-center gap-1.5"><Truck className="size-3.5" /> {t('deliveryFee')}</span>
@@ -1271,7 +1296,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
                   )}
                   <div className="flex justify-between px-4 py-3 bg-slate-50/50" style={{ backgroundColor: T.summaryBg }}>
                     <span className="text-sm font-bold" style={{ color: T.textPrimary }}>{t('totalToPay')}</span>
-                    <span className="text-lg font-black tabular-nums" style={{ color: T.primary }}>{formatPrice(finalTotal)}</span>
+                    <span className="text-lg font-black tabular-nums" style={{ color: T.primary }}>{items.length > 0 ? formatPrice(finalTotal) : '…'}</span>
                   </div>
                 </div>
               </div>
@@ -1401,7 +1426,7 @@ export function CheckoutForm({ isInline = false, forceTemplate, children }: { is
             </div>
 
             {errors.general && (
-              <div className="border px-4 py-3 text-sm text-red-400"
+              <div id="checkout-general-error" className="border px-4 py-3 text-sm text-red-400"
                 style={{ backgroundColor: 'rgba(239,68,68,0.08)', borderColor: 'rgba(239,68,68,0.2)', borderRadius: T.radius }}>
                 {errors.general}
               </div>

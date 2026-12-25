@@ -3,7 +3,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Globe, Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from '@/hooks/use-translation';
-import { motion, AnimatePresence } from 'framer-motion';
 
 interface FloatingLanguageSwitcherProps {
   primaryColor?: string;
@@ -43,14 +42,9 @@ export function FloatingLanguageSwitcher({ primaryColor = '#4b7bec' }: FloatingL
         <ChevronDown className="size-3 opacity-55" />
       </button>
 
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
-            transition={{ duration: 0.15 }}
-            className="absolute right-0 mt-2 min-w-[130px] rounded-2xl border border-slate-200/50 dark:border-white/10 shadow-2xl overflow-hidden bg-white/95 dark:bg-black/95 backdrop-blur-md py-1.5"
+      {open && (
+          <div
+            className="animate-in fade-in zoom-in-95 slide-in-from-top-2 duration-150 absolute right-0 mt-2 min-w-[130px] rounded-2xl border border-slate-200/50 dark:border-white/10 shadow-2xl overflow-hidden bg-white/95 dark:bg-black/95 backdrop-blur-md py-1.5"
           >
             {languages.map((lang) => (
               <button
@@ -68,9 +62,8 @@ export function FloatingLanguageSwitcher({ primaryColor = '#4b7bec' }: FloatingL
                 {locale === lang.code && <Check className="size-3.5" style={{ color: primaryColor }} />}
               </button>
             ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+      )}
     </div>
   );
 }

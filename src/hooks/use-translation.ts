@@ -1,4 +1,5 @@
 import { useAppStore } from '@/store/app-store';
+import { useStorefrontDefaults } from '@/components/storefront/storefront-defaults';
 
 const translations = {
   fr: {
@@ -610,8 +611,9 @@ const translations = {
 };
 
 export function useTranslation() {
+  const defaults = useStorefrontDefaults();
   const activeStore = useAppStore((s) => s.activeStore);
-  const storeLanguage = activeStore?.language || 'fr';
+  const storeLanguage = defaults.locale || activeStore?.language || 'fr';
   // If the user hasn't explicitly set a locale override, fall back to the active store's configured language.
   const userLocale = useAppStore((s) => (s as any).locale);
   const locale = userLocale || storeLanguage;

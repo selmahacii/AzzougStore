@@ -10,8 +10,8 @@ import type { Metadata } from 'next';
 import {
   buildLpMetadata,
   fetchLandingPageCached,
-  fetchMetaPublicConfigCached,
-  fetchStoresCached,
+  fetchMetaConfigForLp,
+  fetchStoresForLp,
   resolveStoreForLp,
 } from '@/lib/server-fetchers';
 import { LpPageShell } from '@/components/storefront/lp-page-shell';
@@ -32,7 +32,7 @@ export default async function LpPage({
 }) {
   const { slug } = await params;
 
-  const stores = await fetchStoresCached();
+  const stores = await fetchStoresForLp();
   const { storeId, matchedStore } = await resolveStoreForLp(stores, {});
 
   if (!storeId) {
@@ -41,7 +41,7 @@ export default async function LpPage({
 
   const [lp, metaAdsConfig] = await Promise.all([
     fetchLandingPageCached(slug, storeId, 300),
-    fetchMetaPublicConfigCached(storeId),
+    fetchMetaConfigForLp(storeId),
   ]);
 
   if (!lp) {

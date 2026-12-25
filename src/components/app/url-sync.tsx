@@ -13,7 +13,7 @@ import type { AppView, StorefrontView, AdminView } from '@/lib/types';
 export function UrlSync() {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const searchParams = useSearchParams()!; // only null under the Pages Router
   const isInitialMount = useRef(true);
 
   // Store state

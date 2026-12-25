@@ -31,9 +31,21 @@ function _decodeJwtPayload(token: string): { userId?: string; role?: string; sto
   }
 }
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 // Domain cache for multi-tenant routing
-const domainCache = new Map<string, { storeId: string; storeSlug: string; cachedAt: number }>();
+const domainCache = new Map<string, { storeId: string; storeSlug: string; expiresAt: number }>();
 const DOMAIN_CACHE_TTL = 300_000;
+const DOMAIN_MISS_TTL = 60_000;
+const DOMAIN_ERROR_TTL = 5_000;
+const DOMAIN_LOOKUP_TIMEOUT_MS = 3_000;
+const MAIN_DOMAIN = 'azghub.com';
 
 async function resolveDomainToStore(hostname: string): Promise<{ storeId: string; storeSlug: string } | null> {
   // Never attempt lookup on Vercel default domains or localhost — saves edge CPU & avoids 404s
@@ -49,14 +61,12 @@ async function resolveDomainToStore(hostname: string): Promise<{ storeId: string
 
   // Support subdomain routing (e.g. store-slug.azghub.com)
   let lookupDomain = hostname;
-  const mainDomain = 'azghub.com';
-  
-  if (hostname.endsWith(`.${mainDomain}`) && hostname !== `www.${mainDomain}`) {
-    lookupDomain = hostname.slice(0, -(mainDomain.length + 1)); // extract the subdomain (slug)
+  if (hostname.endsWith(`.${MAIN_DOMAIN}`) && hostname !== `www.${MAIN_DOMAIN}`) {
+    lookupDomain = hostname.slice(0, -(MAIN_DOMAIN.length + 1)); // extract the subdomain (slug)
   }
 
   const cached = domainCache.get(lookupDomain);
-  if (cached && Date.now() - cached.cachedAt < DOMAIN_CACHE_TTL) {
+  if (cached && Date.now() < cached.expiresAt) {
     if (!cached.storeId) return null; // Cached negative lookup
     return { storeId: cached.storeId, storeSlug: cached.storeSlug };
   }
@@ -64,19 +74,25 @@ async function resolveDomainToStore(hostname: string): Promise<{ storeId: string
     const backendUrl = getBackendUrl();
     const res = await fetch(`${backendUrl}/api/v1/stores/lookup/domain?domain=${lookupDomain}`, {
       headers: { 'x-internal-key': process.env.INTERNAL_API_KEY || 'development_key' },
+      signal: AbortSignal.timeout(DOMAIN_LOOKUP_TIMEOUT_MS),
     });
     if (res.ok) {
       const data = await res.json();
-      domainCache.set(lookupDomain, { storeId: data.storeId, storeSlug: data.storeSlug, cachedAt: Date.now() });
+      domainCache.set(lookupDomain, { storeId: data.storeId, storeSlug: data.storeSlug, expiresAt: Date.now() + DOMAIN_CACHE_TTL });
       return { storeId: data.storeId, storeSlug: data.storeSlug };
-    } else {
-      // Negative cache for 60s to prevent spamming backend & burning Vercel CPU
-      domainCache.set(lookupDomain, { storeId: '', storeSlug: '', cachedAt: Date.now() });
     }
-  } catch (err) {
-    domainCache.set(lookupDomain, { storeId: '', storeSlug: '', cachedAt: Date.now() });
+    if (res.status === 404) {
+      // Negative cache to prevent spamming backend & burning Vercel CPU
+      domainCache.set(lookupDomain, { storeId: '', storeSlug: '', expiresAt: Date.now() + DOMAIN_MISS_TTL });
+      return null;
+    }
+  } catch {
+    // unreachable or too slow: handled below like any other backend error
   }
-  return null;
+  // Backend error: keep the last known store rather than "forgetting" it.
+  const known = cached?.storeId ? cached : { storeId: '', storeSlug: '' };
+  domainCache.set(lookupDomain, { ...known, expiresAt: Date.now() + DOMAIN_ERROR_TTL });
+  return known.storeId ? { storeId: known.storeId, storeSlug: known.storeSlug } : null;
 }
 
 export async function middleware(request: NextRequest) {
@@ -115,9 +131,22 @@ export async function middleware(request: NextRequest) {
       const storeHint = request.nextUrl.searchParams.get('store') || request.nextUrl.searchParams.get('store_id');
       if (storeHint && !storeHint.includes('/')) {
         return NextResponse.rewrite(
-          new URL(`/lp/${encodeURIComponent(storeHint)}/${encodeURIComponent(lpSlug)}`, request.url)
+          new URL(`/lp/${encodeURIComponent(storeHint)}/${encodeURIComponent(safeDecode(lpSlug))}`, request.url)
         );
       }
+    }
+  }
+
+  // Landing pages on <store>.azghub.com: the subdomain already identifies the
+  // store, so go straight to the cached page. No backend call per ad click, and
+  // a backend outage cannot stop the click from reaching the cache.
+  if (pathname.startsWith('/lp/') && hostname.endsWith(`.${MAIN_DOMAIN}`) && hostname !== `www.${MAIN_DOMAIN}`) {
+    const lpSlug = pathname.slice(4).replace(/\/+$/, '');
+    const subdomain = hostname.slice(0, -(MAIN_DOMAIN.length + 1));
+    if (lpSlug && !lpSlug.includes('/') && !subdomain.includes('.')) {
+      return NextResponse.rewrite(
+        new URL(`/lp/${encodeURIComponent(subdomain)}/${encodeURIComponent(safeDecode(lpSlug))}`, request.url),
+      );
     }
   }
 
@@ -148,7 +177,7 @@ export async function middleware(request: NextRequest) {
           const lpSlug = pathname.slice(4).replace(/\/+$/, '');
           if (lpSlug && !lpSlug.includes('/')) {
             return NextResponse.rewrite(
-              new URL(`/lp/${storeMatch.storeSlug}/${encodeURIComponent(lpSlug)}`, request.url),
+              new URL(`/lp/${storeMatch.storeSlug}/${encodeURIComponent(safeDecode(lpSlug))}`, request.url),
               { headers: response.headers },
             );
           }
